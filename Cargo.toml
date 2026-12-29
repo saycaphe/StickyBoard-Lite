@@ -1,0 +1,39 @@
+[package]
+name = "stickyboard-lite"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Ultra-lightweight native Win32 Rust sticky notes board with flexible 2x2 / 2x3 / 3x2 / 3x3 grid layouts, pop-out notes, Always-on-Top pinning, title-only roll-up collapse, and custom RGB colors"
+
+[lib]
+name = "stickyboard_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "StickyBoard-Lite"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Controls",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

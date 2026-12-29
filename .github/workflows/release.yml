@@ -1,0 +1,87 @@
+name: Build & Publish Free Release (Windows EXE + Android APK)
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Run Rust core & HTTP Sync unit tests
+        run: cargo test
+
+      - name: Build Windows StickyBoard-Lite.exe (pure Win32 Rust)
+        run: cargo build --release --bin StickyBoard-Lite
+
+      - name: Build Android StickyBoard-Lite.apk (Android SDK)
+        shell: pwsh
+        run: |
+          $sdk = $env:ANDROID_HOME
+          if (-not $sdk) { $sdk = $env:ANDROID_SDK_ROOT }
+          $bt = Get-ChildItem (Join-Path $sdk "build-tools") | Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+          $plat = Get-ChildItem (Join-Path $sdk "platforms") | Sort-Object Name -Descending | Select-Object -First 1 -ExpandProperty FullName
+          $androidJar = Join-Path $plat "android.jar"
+
+          $proj = (Resolve-Path "android").Path
+          $out = Join-Path $proj "build"
+          $gen = Join-Path $out "gen"
+          $cls = Join-Path $out "classes"
+          $dex = Join-Path $out "dex"
+          $resZip = Join-Path $out "res.zip"
+          $unaligned = Join-Path $out "app-unaligned.apk"
+          $aligned = Join-Path $out "app-aligned.apk"
+          $signed = Join-Path $proj "StickyBoard-Lite.apk"
+          New-Item -ItemType Directory -Force -Path $gen, $cls, $dex | Out-Null
+
+          & (Join-Path $bt "aapt2.exe") compile --dir (Join-Path $proj "res") -o $resZip
+          & (Join-Path $bt "aapt2.exe") link -o $unaligned -I $androidJar --manifest (Join-Path $proj "AndroidManifest.xml") --java $gen --min-sdk-version 26 --target-sdk-version 34 $resZip
+          $javaFiles = Get-ChildItem -Path (Join-Path $proj "src"), $gen -Recurse -Filter "*.java" | Select-Object -ExpandProperty FullName
+          & javac -encoding UTF-8 -source 8 -target 8 -classpath $androidJar -d $cls $javaFiles
+          $classFiles = Get-ChildItem -Path $cls -Recurse -Filter "*.class" | Select-Object -ExpandProperty FullName
+          & (Join-Path $bt "d8.bat") --min-api 26 --lib $androidJar --output $dex $classFiles
+
+          Add-Type -AssemblyName System.IO.Compression
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::Open($unaligned, [System.IO.Compression.ZipArchiveMode]::Update)
+          try {
+            [System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip, (Join-Path $dex "classes.dex"), "classes.dex", [System.IO.Compression.CompressionLevel]::Optimal) | Out-Null
+          } finally { $zip.Dispose() }
+
+          & (Join-Path $bt "zipalign.exe") -f -p 4 $unaligned $aligned
+          $ks = Join-Path $out "release-pub.keystore"
+          & keytool -genkeypair -keystore $ks -storepass android -alias stickyboard -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=StickyBoard-Lite,O=OpenSource,C=VN"
+          & (Join-Path $bt "apksigner.bat") sign --ks $ks --ks-pass pass:android --key-pass pass:android --ks-key-alias stickyboard --out $signed $aligned
+          & (Join-Path $bt "apksigner.bat") verify --print-certs $signed
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StickyBoard-Lite-Win-Android
+          path: |
+            target/release/StickyBoard-Lite.exe
+            android/StickyBoard-Lite.apk
+            HUONG-DAN-SU-DUNG.md
+            README.md
+
+      - name: Attach free EXE + APK downloads to GitHub Release on tag push
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release view $tag 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag target/release/StickyBoard-Lite.exe android/StickyBoard-Lite.apk HUONG-DAN-SU-DUNG.md --title "StickyBoard-Lite $tag — Free Download (Windows EXE + Android APK)" --generate-notes
+          } else {
+            gh release upload $tag target/release/StickyBoard-Lite.exe android/StickyBoard-Lite.apk HUONG-DAN-SU-DUNG.md --clobber
+          }
